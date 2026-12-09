@@ -3,17 +3,53 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from paper_images import MARKER, image_path, read_questions
 from database import QuestionBank
+from history_ui import HistoryPanel
+from paper_catalog import normalize_subject, parse_year
 from official_ui import DownloadWindow
 from original_files import OriginalFiles, save_original
-from practice import select_questions
+from practice_ui import PracticePanel
 from file_reader import read_file
 from question_parser import parse, answer_map, paper_code, LETTERS
-from word_export import export_word
-import json
 import re
 
 ROOT = Path(__file__).resolve().parent
+
+
+class ClassificationDialog(simpledialog.Dialog):
+    def __init__(self, parent, paper, subject, year, subjects):
+        self.paper, self.subject, self.year, self.subjects = paper, subject, year, subjects
+        super().__init__(parent, title="編輯科目與年份")
+
+    def body(self, frame):
+        ttk.Label(frame, text=self.paper, wraplength=440).grid(row=0, columnspan=2, sticky="w", pady=(0, 10))
+        ttk.Label(frame, text="科目").grid(row=1, sticky="w", padx=(0, 8))
+        self.subject_input = ttk.Combobox(frame, values=self.subjects, width=30)
+        self.subject_input.set(self.subject)
+        self.subject_input.grid(row=1, column=1, sticky="ew")
+        ttk.Label(frame, text="年份").grid(row=2, sticky="w", pady=6)
+        self.year_input = ttk.Entry(frame)
+        if self.year is not None:
+            self.year_input.insert(0, str(self.year))
+        self.year_input.grid(row=2, column=1, sticky="ew")
+        ttk.Label(frame, text="可選既有科目或輸入新科目。年份可填民國、西元或留空。").grid(
+            row=3, columnspan=2, sticky="w")
+        return self.subject_input
+
+    def validate(self):
+        try:
+            subject = normalize_subject(self.subject_input.get())
+            if not subject:
+                raise ValueError("請填寫科目。")
+            year = self.year_input.get().strip()
+            self.result = subject, parse_year(year) if year else None
+        except ValueError as exc:
+            messagebox.showerror("無法儲存分類", str(exc), parent=self)
+            return False
+        return True
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -34,9 +70,9 @@ class App:
         bar = self.bar(self.bank)
         self.button(bar,"開啟試題", self.open_paper)
         self.button(bar,"下載官方考題", lambda: DownloadWindow(self, ROOT/"官方考題"))
-        self.button(bar,"載入範例", self.load_sample)
         self.button(bar,"配對答案檔",self.import_key)
         self.button(bar,"儲存題庫",self.save)
+        self.button(bar,"載入範例",self.load_sample,side="right")
         self.paper = tk.StringVar()
         self.paper_codes = {}
         line = self.bar(self.bank)
@@ -44,68 +80,73 @@ class App:
         self.selector = ttk.Combobox(line,textvariable=self.paper,width=40)
         self.selector.pack(side="left")
         self.selector.bind("<<ComboboxSelected>>",self.restore)
+        self.button(line, "編輯科目與年份", self.classify_paper)
         ttk.Label(self.bank,text="可直接校對下方文字。每題保留題號、A 至 D 選項與「答案」欄。").pack(anchor="w")
         self.editor = self.area(self.bank)
         self.status = tk.StringVar(value="請開啟 PDF 或載入範例。")
         ttk.Label(self.bank,textvariable=self.status).pack(anchor="w")
-        bar = self.bar(self.quiz)
-        self.mode = tk.StringVar(value="隨機出題")
-        ttk.Combobox(bar,textvariable=self.mode,values=["隨機出題","針對性出題","只出錯題"],state="readonly",width=12).pack(side="left")
-        ttk.Label(bar,text=" 題數 ").pack(side="left")
-        self.count = tk.StringVar(value="10")
-        ttk.Entry(bar,textvariable=self.count,width=4).pack(side="left")
-        self.button(bar,"開始練習",self.start)
-        self.button(bar,"匯出 Word",self.export)
-        self.title = ttk.Label(self.quiz,text="請先儲存或選擇一份試卷。")
-        self.title.pack(anchor="w",pady=8)
-        self.sheet = []
-        self.finished = True
-        self.pick = tk.StringVar()
-        bar = self.bar(self.quiz)
-        ttk.Label(bar, text="你的答案").pack(side="left", padx=(0, 6))
-        for c in LETTERS:
-            ttk.Radiobutton(bar,text=c,value=c,variable=self.pick,command=self.choose).pack(side="left",padx=8)
-        self.button(bar,"上一題",lambda:self.move(-1))
-        self.button(bar,"下一題",lambda:self.move(1))
-        self.button(bar,"交卷",self.submit)
-        self.display = self.area(self.quiz)
-        self.display.configure(state="disabled")
-        self.logs = self.area(self.history)
+        self.records = HistoryPanel(self.history, self.db, self.replace)
+        self.practice = PracticePanel(self.quiz, self.db, self.replace, self.refresh)
+        tabs.bind("<<NotebookTabChanged>>", self.show_records)
         self.refresh()
+        root.protocol("WM_DELETE_WINDOW", self.close)
 
     def bar(self,frame):
         bar = ttk.Frame(frame)
         bar.pack(fill="x",pady=5)
         return bar
 
-    def button(self,bar,label,fn):
+    def button(self,bar,label,fn,side="left"):
         def run():
             try:
                 fn()
             except Exception as exc:
                 messagebox.showerror("操作未完成",str(exc))
-        ttk.Button(bar,text=label,command=run).pack(side="left",padx=3)
+        ttk.Button(bar,text=label,command=run).pack(side=side,padx=3)
 
     def area(self,parent):
         widget = ScrolledText(parent,wrap="word",padx=12,pady=10,spacing3=4,undo=True)
         widget.pack(fill="both",expand=True)
         return widget
 
-    def replace(self,widget,text,editable=False):
+    def replace(self,widget,text,editable=False,image_scale=1.0):
         widget.configure(state="normal")
         widget.delete("1.0","end")
         widget.insert("1.0",text)
+        widget.original_photos = []
+        for match in reversed(list(MARKER.finditer(text))):
+            from PIL import Image, ImageTk
+            with Image.open(image_path(match)) as original:
+                preview = original.copy()
+            ratio = min(1, max(240,widget.winfo_width()-50)/preview.width,
+                        1050/preview.height) * image_scale
+            preview = preview.resize((max(1,round(preview.width*ratio)),
+                                      max(1,round(preview.height*ratio))),
+                                     getattr(Image, "Resampling", Image).LANCZOS)
+            photo = ImageTk.PhotoImage(preview)
+            widget.original_photos.append(photo)
+            index = f"1.0+{match.end()}c"
+            widget.image_create(index,image=photo)
+            widget.tag_add("image_reference",f"1.0+{match.start()}c",index)
+            widget.tag_configure("image_reference",elide=True)
         if not editable:
             widget.configure(state="disabled")
 
     def refresh(self):
         self.selector["values"] = self.db.papers()
-        records = self.db.history()
-        self.replace(self.logs,"\n".join(f"{t}　{p}　第{n}題　作答 {c or '未答'}　答案 {k or '待補'}" for t,p,n,c,k in records) or "尚無作答紀錄。")
+        self.practice.refresh_papers(self.paper.get())
+        self.show_records()
+
+    def show_records(self, event=None):
+        if self.history.master.select() == str(self.history):
+            self.records.refresh()
 
     def render_rows(self,rows):
         blocks = []
         for n,stem,*rest in rows:
+            if MARKER.fullmatch(stem):
+                blocks.append(f"{n}. {stem}\n答案：{rest[-1]}")
+                continue
             blocks.append(f"{n}. {stem}\n" + "\n".join(f"({c}) {v}" for c,v in zip(LETTERS,rest)) + "\n答案：" + rest[-1])
         self.replace(self.editor,"\n\n".join(blocks),True)
         self.status.set(f"共 {len(rows)} 題，{sum(not r[-1] for r in rows)} 題待補答案。")
@@ -117,10 +158,12 @@ class App:
         for block in filter(str.strip,blocks):
             body,sep,key = block.rpartition("答案：")
             parsed = parse(body)
+            if len(parsed) == 1 and MARKER.fullmatch(parsed[0][1]):
+                parsed[0][2:6] = ["見原卷圖"] * 4
             if not sep or len(parsed)!=1 or not all(parsed[0][1:6]):
                 raise ValueError("請確認每題有題號、題幹、四個選項與答案欄。")
             key = key.strip().upper()
-            if key and key not in list(LETTERS):
+            if key and key != "送分" and not re.fullmatch(r"[ABCD](?:/[ABCD])*",key):
                 raise ValueError("答案請填單一 A、B、C、D 或留白。")
             rows.append(parsed[0][:-1]+[key])
         if not rows or len({r[0] for r in rows})!=len(rows):
@@ -146,13 +189,13 @@ class App:
             raise
         header = re.search(r"測驗式試題(標準|更正)答案", source)
         if keys is None:
-            kind = header[1] + "答案" if header else ("答案" if by_name else "試題")
+            kind = "更正答案" if "標準答案更正" in source else (header[1] + "答案" if header else ("答案" if by_name else "試題"))
             save_original(ROOT, path, kind)
-        if header or by_name:
+        if header or by_name or "測驗題標準答案更正" in source:
             self.apply_key(source, Path(path).stem)
             return
         skipped = []
-        rows=parse(source, skipped)
+        rows=read_questions(path, source, skipped)
         if not rows:
             raise ValueError("未找到可辨識的單選題。請使用含文字的 PDF 或 UTF-8 文字檔。")
         if keys is not None:
@@ -212,57 +255,24 @@ class App:
     def restore(self,event=None):
         self.render_rows(self.db.load(self.paper.get()))
 
-    def start(self):
-        count=int(self.count.get())
-        if count<1:
-            raise ValueError("題數須為正整數。")
-        selected = select_questions(self.db.pool(self.paper.get()),self.mode.get(),count)
-        if not self.finished and not messagebox.askyesno("重新開始","要放棄本次尚未提交的作答嗎？"):
-            return
-        self.sheet = selected
-        self.choices=[""]*len(self.sheet)
-        self.index=0
-        self.finished=False
-        self.show()
+    def classify_paper(self):
+        paper = self.paper.get().strip()
+        catalog = self.db.catalog()
+        if paper not in catalog:
+            raise ValueError("請先選擇已儲存的試卷。")
+        subject, year = catalog[paper]
+        result = ClassificationDialog(self.root, paper, subject, year,
+                                      sorted({name for name, _ in catalog.values()})).result
+        if result is not None:
+            self.db.classify(paper, *result)
+            self.refresh()
+            self.status.set("已更新練習分類。")
 
-    def show(self):
-        _,n,s,opts,k,_=self.sheet[self.index]
-        self.title.configure(text=f"{self.index+1} / {len(self.sheet)}　｜　原卷第 {n} 題")
-        body=s+"\n\n"+"\n\n".join(f"{c}.　{v}" for c,v in zip(LETTERS,json.loads(opts)))
-        if self.finished:
-            body+=f"\n\n你的答案　{self.choices[self.index] or '未答'}　　 正確答案　{k or '待補'}"
-        self.replace(self.display,body)
-        self.pick.set(self.choices[self.index])
-
-    def choose(self):
-        if self.sheet and not self.finished:
-            self.choices[self.index]=self.pick.get()
-        elif self.sheet:
-            self.show()
-
-    def move(self,delta):
-        if self.sheet:
-            self.index=max(0,min(len(self.sheet)-1,self.index+delta))
-            self.show()
-
-    def submit(self):
-        if not self.sheet or self.finished:
-            return
-        if "" in self.choices and not messagebox.askyesno("尚有未答題","確定交卷嗎？"):
-            return
-        self.db.record(self.sheet,self.choices)
-        self.finished=True
-        graded=[c==r[4] for r,c in zip(self.sheet,self.choices) if r[4]]
-        self.show()
-        self.refresh()
-        messagebox.showinfo("作答結果",f"已知答案 {len(graded)} 題，答對 {sum(graded)} 題，待補答案 {len(self.sheet)-len(graded)} 題。")
-
-    def export(self):
-        if not self.sheet:
-            raise ValueError("請先開始一份練習。")
-        mode=simpledialog.askinteger("Word 匯出","1　空白考卷\n2　簡答表\n3　題目與完整答案",minvalue=1,maxvalue=3)
-        if not mode:
-            return
-        path=filedialog.asksaveasfilename(defaultextension=".docx",filetypes=[("Word","*.docx")])
-        if path:
-            export_word(path,self.sheet,mode)
+    def close(self):
+        try:
+            self.practice.close()
+        except Exception as exc:
+            if not messagebox.askyesno("無法保存練習", str(exc) + "\n最新進度尚未保存，仍要關閉嗎？"):
+                return
+        self.db.db.close()
+        self.root.destroy()

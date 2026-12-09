@@ -5,6 +5,7 @@ import re
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+from paper_images import read_questions
 from file_reader import read_file
 from official_source import GROUP, YEARS, catalogue, download
 from question_parser import parse, answer_map, paper_code
@@ -116,7 +117,7 @@ class DownloadWindow(tk.Toplevel):
             try:
                 source = read_file(paths["Q"])
                 skipped = []
-                rows = parse(source, skipped)
+                rows = read_questions(paths["Q"], source, skipped)
                 if not rows or not any(all(row[2:6]) for row in rows):
                     raise ValueError("未辨識到文字型單選題。")
                 note = "此科目沒有附答案。"
@@ -129,6 +130,13 @@ class DownloadWindow(tk.Toplevel):
                         if qcode and acode and qcode != acode:
                             raise ValueError("試題與答案代號不一致")
                         keys = answer_map(answer)
+                        if kind == "M" and "S" in paths:
+                            standard = read_file(paths["S"])
+                            standard_code = paper_code(standard, "", answer=True)
+                            if not standard_code or standard_code == (acode or qcode):
+                                # 純異動清單只列更正題。完整更正表的 # 不能回填舊答案。
+                                if "題號" not in answer and keys:
+                                    keys = {**answer_map(standard), **keys}
                         numbers = {row[0] for row in rows}
                         if len(numbers) != len(rows):
                             raise ValueError("試題含重複題號，請先核對原卷")
