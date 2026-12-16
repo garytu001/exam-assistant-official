@@ -1,19 +1,15 @@
 ﻿練習優化版：新增續練、計時、標記、篩選與錯題重練。詳見「練習優化說明.txt」。
 
-Anaconda nilhsu 使用者
-在此資料夾開啟終端機，執行 conda run -n nilhsu python -m pip install -r requirements.txt
-再執行 conda run --no-capture-output -n nilhsu python exam.py。
-
 從考選部取得試題
 在「題庫與校對」按「下載官方考題」，選擇 民國 100 至 115 年、高考三級或普通考試，再選科目。類科固定為財稅行政，再按「下載並匯入」。每次開啟或更新目錄時會連線到 wwwq.moex.gov.tw。原始檔位於程式旁的「官方考題」資料夾。可辨識的文字型單選題會匯入校對畫面；請按「儲存題庫」後開始練習。有更正答案時先使用更正檔，遇到特殊給分或無法完整配對時留給人工校對。純申論或掃描試卷可從下載資料夾開啟原始 PDF。
 舊版資料：關閉程式後，把原本的「題庫.sqlite3」複製到新程式旁，即可沿用原有紀錄。
 
-首次使用請先雙擊 setup.bat 建立 .venv 並安裝 PDF、Word 套件，看到 Setup OK 後雙擊 start.bat。首次安裝需要網路。
-VS Code 請開啟整個資料夾，按 Ctrl+Shift+P → Python: Select Interpreter → 選 .venv\Scripts\python.exe。
+在專案資料夾執行 python -m pip install -r requirements.txt 安裝套件。
+VS Code 請選擇已安裝套件的 Python 環境。
 
 國考刷題助手
 請先解壓縮，使用附有 Tkinter 的 Python 3.10 以上版本。
-Windows 可雙擊 start.bat，或在此資料夾執行 python exam.py。
+在同一環境執行 python exam.py。
 
 內附文字範例及 SQLite 練習功能只需 Python 標準函式庫。
 
@@ -25,3 +21,4 @@ Windows 可雙擊 start.bat，或在此資料夾執行 python exam.py。
 5. 產生練習後可匯出 Word 空白考卷、簡答表或含完整答案的考卷。
 
 範例取自 115080_31960-6319.pdf 的文字，收錄 115 年度高考三級財稅行政「稅務法規」25 題單選題。按「載入範例」會同時帶入考選部標準答案，請再按「儲存題庫」。答案與來源列於 sample_answers.txt。
+設定選單可初始化所有資料。

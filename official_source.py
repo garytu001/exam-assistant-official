@@ -1,7 +1,8 @@
 """從考選部年度高普考目錄讀取試卷並保存官方 PDF。"""
 from html.parser import HTMLParser
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
+from shutil import copy2
 from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import re
@@ -90,17 +91,36 @@ def catalogue(year):
 
 
 def download(folder, links):
+    from pypdf import PdfReader
     folder.mkdir(parents=True, exist_ok=True)
     paths = {}
-    for kind, label in (("Q", "試題"), ("S", "標準答案"), ("M", "更正答案")):
-        if kind not in links:
-            continue
-        data = fetch(links[kind])
-        if b"%PDF-" not in data[:1024]:
-            raise ValueError(f"官網傳回的{label}不是 PDF，請稍後重試。")
-        path = folder / (label + ".pdf")
-        with NamedTemporaryFile(dir=folder, delete=False) as tmp:
-            tmp.write(data)
-        Path(tmp.name).replace(path)
-        paths[kind] = path
+    with TemporaryDirectory(dir=folder) as temporary:
+        stage = Path(temporary)
+        for kind, label in (("Q", "試題"), ("S", "標準答案"), ("M", "更正答案")):
+            if kind not in links:
+                continue
+            data = fetch(links[kind])
+            if b"%PDF-" not in data[:1024]:
+                raise ValueError(f"官網傳回的{label}不是 PDF，請稍後重試。")
+            path = folder / (label + ".pdf")
+            (stage / kind).write_bytes(data)
+            if not len(PdfReader(stage / kind).pages):
+                raise ValueError(f"{label}沒有可讀取的頁面。")
+            paths[kind] = path
+        for kind, path in paths.items():
+            if path.exists():
+                copy2(path, stage / (kind + ".bak"))
+        replaced = []
+        try:
+            for kind, path in paths.items():
+                (stage / kind).replace(path)
+                replaced.append(kind)
+        except OSError:
+            for kind in reversed(replaced):
+                backup = stage / (kind + ".bak")
+                if backup.exists():
+                    backup.replace(paths[kind])
+                else:
+                    paths[kind].unlink()
+            raise
     return paths

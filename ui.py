@@ -60,6 +60,11 @@ class App:
         self.db = QuestionBank(ROOT / "題庫.sqlite3")
         tk.Label(root, text="國考刷題助手", bg="#183351", fg="white", anchor="w",
                  padx=24, pady=13, font=("Microsoft JhengHei UI", 20,"bold")).pack(fill="x")
+        menu = tk.Menu(root)
+        settings = tk.Menu(menu, tearoff=False)
+        settings.add_command(label="初始化所有資料…", command=self.reset_data)
+        menu.add_cascade(label="設定", menu=settings)
+        root.config(menu=menu)
         tabs = ttk.Notebook(root)
         tabs.pack(fill="both", expand=True, padx=16, pady=12)
         self.bank, self.quiz, self.history = [ttk.Frame(tabs, padding=10) for _ in range(3)]
@@ -87,7 +92,7 @@ class App:
         ttk.Label(self.bank,textvariable=self.status).pack(anchor="w")
         self.records = HistoryPanel(self.history, self.db, self.replace)
         self.practice = PracticePanel(self.quiz, self.db, self.replace, self.refresh)
-        tabs.bind("<<NotebookTabChanged>>", self.show_records)
+        tabs.bind("<<NotebookTabChanged>>", self.show_records, add="+")
         self.refresh()
         root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -116,8 +121,16 @@ class App:
         widget.original_photos = []
         for match in reversed(list(MARKER.finditer(text))):
             from PIL import Image, ImageTk
-            with Image.open(image_path(match)) as original:
-                preview = original.copy()
+            try:
+                with Image.open(image_path(match)) as original:
+                    preview = original.copy()
+            except (OSError, Image.DecompressionBombError):
+                index = f"1.0+{match.end()}c"
+                label = ttk.Label(widget, text=f"第 {match[2]} 題截圖無法讀取，請重新匯入原卷。")
+                widget.window_create(index, window=label)
+                widget.tag_add("image_reference", f"1.0+{match.start()}c", index)
+                widget.tag_configure("image_reference", elide=True)
+                continue
             ratio = min(1, max(240,widget.winfo_width()-50)/preview.width,
                         1050/preview.height) * image_scale
             preview = preview.resize((max(1,round(preview.width*ratio)),
@@ -177,7 +190,7 @@ class App:
 
     def load_sample(self):
         keys = answer_map(read_file(ROOT / "sample_answers.txt"))
-        self.load(ROOT / "sample.txt", "115年高考三級 財稅行政 稅務法規", keys)
+        self.load(ROOT / "sample.txt", "範例｜115年高考三級 財稅行政 稅務法規", keys)
 
     def load(self,path,name,keys=None):
         by_name = re.fullmatch(r"\d+_ANS\d+", Path(path).stem, re.I)
@@ -267,6 +280,36 @@ class App:
             self.db.classify(paper, *result)
             self.refresh()
             self.status.set("已更新練習分類。")
+
+    def reset_data(self):
+        from tempfile import mkdtemp
+        if not messagebox.askyesno(
+                "初始化所有資料",
+                "將重設題庫、作答紀錄、練習進度、官方考題、匯入副本及試題截圖。"
+                "舊資料會移到程式旁的備份資料夾，未儲存的編輯將捨棄。確定後程式會關閉。",
+                default="no", parent=self.root):
+            return
+        moved = []
+        backup = None
+        try:
+            backup = Path(mkdtemp(prefix="初始化備份-", dir=ROOT))
+            self.db.db.close()
+            for name in ("題庫.sqlite3", "題庫.sqlite3-wal", "題庫.sqlite3-shm",
+                         "題庫.sqlite3-journal", "官方考題", "匯入原檔", "試題截圖"):
+                source = ROOT / name
+                if source.exists():
+                    source.rename(backup / name)
+                    moved.append(name)
+        except OSError as exc:
+            try:
+                for name in reversed(moved):
+                    (backup / name).rename(ROOT / name)
+            except OSError as rollback:
+                exc = rollback
+            messagebox.showerror("初始化未完成", f"{exc}\n備份位置：{backup}", parent=self.root)
+        else:
+            messagebox.showinfo("初始化完成", f"下次開啟即為全新狀態。\n備份位置：{backup}", parent=self.root)
+        self.root.destroy()
 
     def close(self):
         try:
